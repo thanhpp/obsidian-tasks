@@ -10,6 +10,7 @@ export function diagnostic(error: unknown, stage: Stage, category: Category = "u
 }
 
 export function reportFailure(operation: "load" | "reload" | "update" | "sign-in", error: DiagnosticError): void {
+  if (error instanceof SshPermissionError) { reportSshFailure("permission", null, "settings-write", "write-failed"); return; }
   if (error.status !== undefined) console.error("[Personal Google Tasks]", operation, error.stage, error.category, error.status);
   else console.error("[Personal Google Tasks]", operation, error.stage, error.category);
 }
@@ -28,4 +29,24 @@ export function failureMessage(error: DiagnosticError): string {
     case "permission": return "Full Tasks permission was not granted. Reconnect and grant access.";
     case "token-refresh": return "Could not refresh the access token. Please sign in again.";
   }
+}
+
+export type SshOperation = "restore" | "save" | "refresh" | "permission" | "settings" | "recovery";
+export type SshStage = "identity" | "key-derivation" | "key-validation" | "encrypt" | "decrypt" | "metadata" | "record" | "settings-write";
+export type SshReason = "unsupported" | "invalid-path" | "invalid-key" | "unsafe-directory" | "identity-changed" | "unavailable" | "timeout" | "spawn" | "nonzero" | "size" | "io" | "invalid" | "write-failed";
+
+export class SshDiagnosticError extends Error {
+  constructor(public readonly stage: SshStage, public readonly reason: SshReason) { super("SSH credential storage unavailable"); }
+}
+
+export function reportSshFailure(operation: SshOperation, error: unknown, stage: SshStage, reason: SshReason): void {
+  const operations: readonly unknown[] = ["restore", "save", "refresh", "permission", "settings", "recovery"];
+  const stages: readonly unknown[] = ["identity", "key-derivation", "key-validation", "encrypt", "decrypt", "metadata", "record", "settings-write"];
+  const reasons: readonly unknown[] = ["unsupported", "invalid-path", "invalid-key", "unsafe-directory", "identity-changed", "unavailable", "timeout", "spawn", "nonzero", "size", "io", "invalid", "write-failed"];
+  const failure = error instanceof SshDiagnosticError ? error : { stage, reason };
+  console.error("[Personal Google Tasks]", operations.includes(operation) ? operation : "unknown", stages.includes(failure.stage) ? failure.stage : "unknown", reasons.includes(failure.reason) ? failure.reason : "unknown");
+}
+
+export class SshPermissionError extends DiagnosticError {
+  constructor() { super("token-refresh", "unknown"); }
 }

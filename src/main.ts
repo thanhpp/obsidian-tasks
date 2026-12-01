@@ -1,6 +1,6 @@
 import { FileSystemAdapter, Plugin, WorkspaceLeaf, Notice } from "obsidian";
 import { OAuthSession } from "./oauth";
-import { diagnostic, failureMessage, reportFailure } from "./diagnostics";
+import { diagnostic, failureMessage, reportFailure, reportSshFailure, SshPermissionError, type SshStage } from "./diagnostics";
 import { Keyring, newProfile } from "./credentials";
 import { TasksView, VIEW_TYPE } from "./sidebar";
 import { TasksSettings } from "./settings";
@@ -65,6 +65,7 @@ export default class TasksPlugin extends Plugin {
     this.addSettingTab(new TasksSettings(this.app, this));
     const validProfile = typeof data?.profile === "string" && /^[a-f0-9]{32}$/.test(data.profile);
     if (this.storageMode === "ssh" && !validProfile && data && ["profile", "ciphertext", "hasSecret", "refreshDisabled", "writeProfile", "writeClientId"].some(key => Object.prototype.hasOwnProperty.call(data, key))) {
+      reportSshFailure("restore", null, "metadata", "invalid");
       new Notice("Could not restore SSH credentials: saved settings are invalid. Check the storage mode and key, then sign in again.");
       return;
     }
@@ -77,6 +78,7 @@ export default class TasksPlugin extends Plugin {
       const clientId = effectiveClientId(this.clientId);
       if (this.storageMode === "ssh") {
         if ((data.hasSecret !== undefined && typeof data.hasSecret !== "boolean") || (data.refreshDisabled !== undefined && typeof data.refreshDisabled !== "boolean") || (data.writeProfile !== undefined && (data.writeProfile !== this.profile || data.writeClientId !== clientId)) || (data.writeProfile === undefined && data.writeClientId !== undefined)) {
+          reportSshFailure("restore", null, "metadata", "invalid");
           new Notice("Could not restore SSH credentials: saved settings are invalid. Sign in again; credentials are session-only.");
           return;
         }
@@ -116,9 +118,12 @@ export default class TasksPlugin extends Plugin {
   private async restoreSsh(clientId: string, generation: number): Promise<void> {
     if (this.refreshDisabled) return;
     const profile = this.profile, path = this.sshPath, ciphertext = this.ciphertext;
+    let stage: SshStage = "metadata";
     try {
       if (!path || !ciphertext) throw new Error("unavailable");
+      stage = "identity";
       const raw = await decryptSshCredentials(path, this.vaultPath(), ciphertext);
+      stage = "record";
       const value: unknown = JSON.parse(raw);
       if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("invalid");
       const r = value as Partial<SshRecord>;
@@ -133,8 +138,11 @@ export default class TasksPlugin extends Plugin {
       session.setWritePermission(writable);
       this.bindSshHandlers(session, profile, clientId, epoch, path);
       this.updateViews(true);
-    } catch {
-      if (!this.disposed && generation === this.generation) new Notice("Could not restore SSH credentials: age, ssh-keygen, the key, or saved credentials may be unavailable or invalid. Sign in again; credentials are session-only.");
+    } catch (error) {
+      if (!this.disposed && generation === this.generation) {
+        reportSshFailure("restore", error, stage, stage === "identity" ? "unavailable" : "invalid");
+        new Notice("Could not restore SSH credentials: age, ssh-keygen, the key, or saved credentials may be unavailable or invalid. Sign in again; credentials are session-only.");
+      }
     }
   }
   private bindSshHandlers(session: OAuthSession, profile: string, clientId: string, epoch: number, path: string): void {
@@ -144,16 +152,21 @@ export default class TasksPlugin extends Plugin {
       this.writeClientId = "";
       try { await this.persistSettings(epoch); }
       catch {
-        if (this.sshActive(session, profile, clientId, epoch, path)) new Notice("Could not save permission changes or disable stored credentials. Reconnect and fix storage before restarting.");
+        if (this.sshActive(session, profile, clientId, epoch, path)) {
+          new Notice("Could not save permission changes or disable stored credentials. Reconnect and fix storage before restarting.");
+          throw new SshPermissionError();
+        }
         throw new Error("Could not persist permission change.");
       }
       if (this.sshActive(session, profile, clientId, epoch, path)) this.updateViews();
     });
     session.setRefreshHandler(async token => {
+      const failure: { stage: SshStage } = { stage: "identity" };
       const operation = this.credentialOperations.catch(() => {}).then(async () => {
         if (!this.sshActive(session, profile, clientId, epoch, path)) return;
         const record: SshRecord = { version: 1, clientId, profile, refresh: token, secret: this.clientSecret, writable: session.canWrite && this.writeProfile === profile && this.writeClientId === clientId };
         const ciphertext = await encryptSshCredentials(path, this.vaultPath(), JSON.stringify(record));
+        failure.stage = "settings-write";
         const save = this.saves.catch(() => {}).then(async () => {
           if (!this.sshActive(session, profile, clientId, epoch, path)) return;
           this.ciphertext = ciphertext;
@@ -164,22 +177,25 @@ export default class TasksPlugin extends Plugin {
       });
       this.credentialOperations = operation;
       try { await operation; }
-      catch {
+      catch (error) {
         if (!this.sshActive(session, profile, clientId, epoch, path)) return;
+        reportSshFailure("refresh", error, failure.stage, failure.stage === "settings-write" ? "write-failed" : "unavailable");
         this.refreshDisabled = true;
         this.writeProfile = "";
         this.writeClientId = "";
         try { await this.persistSettings(epoch); }
-        catch { if (this.sshActive(session, profile, clientId, epoch, path)) new Notice("Could not disable stored credentials. Fix storage before restarting."); }
+        catch { if (this.sshActive(session, profile, clientId, epoch, path)) { reportSshFailure("recovery", null, "settings-write", "write-failed"); new Notice("Could not disable stored credentials. Fix storage before restarting."); } }
         new Notice("Could not update SSH credentials. Credentials are session-only; sign in again after restart.");
       }
     });
   }
   private async saveSsh(session: OAuthSession, clientId: string, secret: string, refresh: string, profile: string, epoch: number, generation: number): Promise<void> {
     const path = this.sshPath;
+    let stage: SshStage = "identity";
     try {
       const record: SshRecord = { version: 1, clientId, profile, refresh, secret, writable: session.canWrite };
       const ciphertext = await encryptSshCredentials(path, this.vaultPath(), JSON.stringify(record));
+      stage = "settings-write";
       const save = this.saves.catch(() => {}).then(async () => {
         if (this.disposed || generation !== this.generation || this.credentialEpoch !== epoch || this.session !== session || this.storageMode !== "ssh" || this.sshPath !== path || effectiveClientId(this.clientId) !== clientId) return;
         this.profile = profile;
@@ -196,19 +212,21 @@ export default class TasksPlugin extends Plugin {
       });
       this.saves = save;
       await save;
-    } catch {
+    } catch (error) {
       if (this.disposed || generation !== this.generation || this.credentialEpoch !== epoch || this.session !== session) return;
+      reportSshFailure("save", error, stage, stage === "settings-write" ? "write-failed" : "unavailable");
       this.refreshDisabled = !!this.profile;
       this.writeProfile = "";
       this.writeClientId = "";
       try { await this.persistSettings(epoch); }
-      catch { new Notice("Could not disable stored credentials. Fix storage before restarting."); }
+      catch { reportSshFailure("recovery", null, "settings-write", "write-failed"); new Notice("Could not disable stored credentials. Fix storage before restarting."); }
       new Notice("Could not save SSH credentials: age, ssh-keygen, the key, or settings may be unavailable. Credentials are session-only.");
       this.updateViews(true);
     }
   }
   async saveStorageMode(mode: StorageMode): Promise<void> {
     if (mode === this.storageMode) return;
+    const sshRelated = mode === "ssh" || this.storageMode === "ssh";
     const pending = this.disconnect();
     const generation = this.generation;
     await pending;
@@ -216,7 +234,7 @@ export default class TasksPlugin extends Plugin {
     this.storageMode = mode;
     this.clientSecret = "";
     try { await this.persistSettings(); }
-    catch { new Notice("Could not save credential storage settings. Fix storage before restarting."); }
+    catch { if (sshRelated) reportSshFailure("settings", null, "settings-write", "write-failed"); new Notice("Could not save credential storage settings. Fix storage before restarting."); }
   }
   async saveSshPath(path: string): Promise<void> {
     path = path.trim();
@@ -228,7 +246,7 @@ export default class TasksPlugin extends Plugin {
     this.sshPath = path;
     this.clientSecret = "";
     try { await this.persistSettings(); }
-    catch { new Notice("Could not save SSH key path. Fix storage before restarting."); }
+    catch { reportSshFailure("settings", null, "settings-write", "write-failed"); new Notice("Could not save SSH key path. Fix storage before restarting."); }
   }
   private bindScopeHandler(session: OAuthSession, keyring: Keyring, profile: string, clientId: string, epoch: number): void {
     session.setScopeNarrowedHandler(async () => {
@@ -315,6 +333,7 @@ export default class TasksPlugin extends Plugin {
       if (this.pendingSession === session) this.pendingSession = null;
       if (this.disposed || current !== this.generation) { session.cancel(); return; }
       let installed = false;
+      let sshInstallWrite = false;
       let epoch = 0;
       // Install only at the head of the serialized save queue: an older in-flight
       // save must finish before the active credential epoch can change.
@@ -328,11 +347,13 @@ export default class TasksPlugin extends Plugin {
         this.writeClientId = "";
         installed = true;
         this.updateViews();
+        sshInstallWrite = this.storageMode === "ssh";
         await this.saveData(this.settingsData());
       });
       this.saves = install;
       try { await install; }
       catch {
+        if (sshInstallWrite && !this.disposed && current === this.generation && this.storageMode === "ssh") reportSshFailure("save", null, "settings-write", "write-failed");
         const oldKeyring = oldProfile && this.storageMode === "keyring" ? this.keyring(clientId, oldProfile) : null;
         try { if (oldKeyring) await this.clearStoredRefresh(oldKeyring); else if (oldProfile) throw new Error("unavailable"); }
         catch { new Notice("Could not disable old stored credentials. Fix storage before restarting."); }
@@ -387,6 +408,8 @@ export default class TasksPlugin extends Plugin {
   }
   async disconnect(): Promise<void> {
     this.generation++;
+    const generation = this.generation;
+    const sshDisconnect = this.storageMode === "ssh";
     this.credentialEpoch++;
     this.pendingSession?.cancel();
     this.pendingSession = null;
@@ -401,7 +424,10 @@ export default class TasksPlugin extends Plugin {
     this.refreshDisabled = false;
     this.updateViews();
     let saved = true;
-    try { await this.persistSettings(); } catch { saved = false; }
+    try { await this.persistSettings(); } catch {
+      saved = false;
+      if (sshDisconnect && !this.disposed && generation === this.generation && this.storageMode === "ssh") reportSshFailure("settings", null, "settings-write", "write-failed");
+    }
     if (keyring) {
       const results = await Promise.allSettled([this.clearStoredRefresh(keyring), keyring.clear("client-secret")]);
       if (!saved && results[0].status === "rejected") new Notice("Could not disable stored credentials. Fix storage before restarting.");

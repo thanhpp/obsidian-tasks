@@ -7,6 +7,18 @@ type Page<T> = { items?: T[]; nextPageToken?: string };
 export type Task = { id: string; listId: string; status: "completed" | "needsAction"; title: string; list: string; due: string };
 
 export async function fetchTasks(session: OAuthSession, dates: string[]): Promise<Task[]> {
+  const validDates = dates.length > 0 && dates.every(date => {
+    if (typeof date !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(date)) return false;
+    const time = Date.parse(`${date}T00:00:00Z`);
+    return Number.isFinite(time) && new Date(time).toISOString().slice(0, 10) === date;
+  });
+  let bounds: { dueMin: string; dueMax: string } | undefined;
+  if (validDates) {
+    const sorted = [...dates].sort();
+    const dueMin = new Date(Date.parse(`${sorted[0]}T00:00:00Z`) - 1000).toISOString();
+    const dueMax = new Date(Date.parse(`${sorted[sorted.length - 1]}T00:00:00Z`) + 86400000).toISOString();
+    if (/^\d{4}-/.test(dueMin) && /^\d{4}-/.test(dueMax)) bounds = { dueMin, dueMax };
+  }
   async function get<T>(url: URL, stage: Stage): Promise<Page<T>> {
     try {
     let response = await fetch(url, { headers: { Authorization: `Bearer ${await session.token()}` }, signal: session.signal });
@@ -46,7 +58,7 @@ export async function fetchTasks(session: OAuthSession, dates: string[]): Promis
       listId = list.id;
       url = new URL(`https://tasks.googleapis.com/tasks/v1/lists/${encodeURIComponent(listId)}/tasks`);
     } catch { throw new DiagnosticError("list-load", "invalid-response"); }
-    url.search = new URLSearchParams({ maxResults: "100", showCompleted: "true", showHidden: "true", showDeleted: "false" }).toString();
+    url.search = new URLSearchParams({ maxResults: "100", showCompleted: "true", showHidden: "true", showDeleted: "false", ...bounds }).toString();
     for (const task of await pages<GoogleTask>(url, "task-load")) {
       try {
         const due = task.due?.slice(0, 10);
