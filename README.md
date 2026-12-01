@@ -1,6 +1,6 @@
 # Personal Google Tasks
 
-A desktop-only Obsidian plugin showing Google Tasks in the right sidebar, grouped by Google due date. The sidebar gear menu offers Refresh, Disconnect, Today (the default), and Next 7 days (today and six days ahead). The range is temporary and is not saved. Completed tasks remain in place and can be undone using the same checkbox. Tasks are ordered by list and title, with IDs breaking ties; status does not affect order. The sidebar refreshes every five minutes while open and connected. Cleared, deleted, undated and overdue tasks are not shown; task titles and lists are displayed as text, not written to notes.
+A desktop-only Obsidian plugin showing Google Tasks in the right sidebar, grouped by Google due date. The sidebar gear menu offers Refresh, Disconnect, Today (the default), Next 7 days (today and six days ahead), and a separately selectable Show yesterday option (on by default). With Show yesterday on, each range also includes yesterday; with it off, neither includes any past date. Both selections are saved. Dates are based on the local calendar. Completed tasks remain in place and can be undone using the same checkbox. Tasks are ordered by list and title, with IDs breaking ties; status does not affect order. The sidebar refreshes every five minutes while open and connected. Cleared, deleted and undated tasks, and overdue tasks due before yesterday (or before today when Show yesterday is off), are not shown; task titles and lists are displayed as text, not written to notes.
 
 ## Google Cloud setup
 

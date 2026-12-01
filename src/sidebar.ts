@@ -11,7 +11,6 @@ export class TasksView extends ItemView {
   private tasks: Task[] = [];
   private tasksSession: OAuthSession | null = null;
   private dates: string[] = [];
-  private range: 1 | 7 = 1;
   private loading = false;
   private error = "";
   private sequence = 0;
@@ -79,6 +78,16 @@ export class TasksView extends ItemView {
     }
   }
 
+  preferencesChanged(): void {
+    this.sequence++;
+    this.tasks = [];
+    this.dates = [];
+    this.error = "";
+    this.loading = false;
+    this.render();
+    void this.refresh();
+  }
+
   private async loadTasks(): Promise<void> {
     if (!this.viewIsOpen) return;
     const session = this.plugin.session;
@@ -90,7 +99,7 @@ export class TasksView extends ItemView {
     const previousError = this.error;
     let unchanged = false;
     this.error = "";
-    const dates = localDates(this.range);
+    const dates = localDates(this.plugin.taskRange + (this.plugin.showYesterday ? 1 : 0), this.plugin.showYesterday ? -1 : 0);
     const previousDates = this.dates;
     this.dates = dates;
     if (!this.tasks.length) this.render();
@@ -116,13 +125,15 @@ export class TasksView extends ItemView {
     menu.addItem(item => item.setTitle("Disconnect").setIcon("log-out").onClick(() => { void this.plugin.disconnect(); }));
     menu.addSeparator();
     for (const [label, range] of [["Today", 1], ["Next 7 days", 7]] as const) {
-      menu.addItem(item => item.setTitle(label).setChecked(this.range === range).onClick(() => {
-        if (!this.viewIsOpen || !this.plugin.session?.connected || this.range === range) return;
-        this.range = range;
-        this.sequence++;
-        void this.refresh();
+      menu.addItem(item => item.setTitle(label).setChecked(this.plugin.taskRange === range).onClick(() => {
+        if (!this.viewIsOpen || !this.plugin.session?.connected) return;
+        this.plugin.setTaskPreferences(range, this.plugin.showYesterday);
       }));
     }
+    menu.addItem(item => item.setTitle("Show yesterday").setChecked(this.plugin.showYesterday).onClick(() => {
+      if (!this.viewIsOpen || !this.plugin.session?.connected) return;
+      this.plugin.setTaskPreferences(this.plugin.taskRange, !this.plugin.showYesterday);
+    }));
     const rect = button.getBoundingClientRect();
     menu.showAtPosition({ x: rect.right, y: rect.bottom }, button.ownerDocument);
   }
@@ -161,13 +172,17 @@ export class TasksView extends ItemView {
     button.addEventListener("click", () => this.showMenu(button));
     if (this.loading && !this.tasks.length) { root.createEl("p", { text: "Loading tasks…" }); return; }
     if (this.error) { root.createEl("p", { text: this.error }); if (!this.tasks.length) return; }
-    if (!this.tasks.length) { root.createEl("p", { text: this.range === 1 ? "No tasks due today." : "No tasks due in the next seven days." }); return; }
-    const [today, tomorrow] = localDates(2);
+    if (!this.tasks.length) {
+      const period = this.plugin.taskRange === 1 ? "today" : "in the next seven days";
+      root.createEl("p", { text: this.plugin.showYesterday ? `No tasks due yesterday or ${period}.` : `No tasks due ${period}.` });
+      return;
+    }
+    const [yesterday, today, tomorrow] = localDates(3, -1);
     for (const date of this.dates) {
       const tasks = this.tasks.filter(task => task.due === date);
       if (!tasks.length) continue;
       const [year, month, day] = date.split("-").map(Number);
-      const heading = date === today ? "Today" : date === tomorrow ? "Tomorrow" : new Date(year, month - 1, day).toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short" });
+      const heading = date === yesterday ? "Yesterday" : date === today ? "Today" : date === tomorrow ? "Tomorrow" : new Date(year, month - 1, day).toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short" });
       root.createEl("h3", { text: heading, cls: "personal-google-tasks-date" });
       const list = root.createEl("ul", { cls: "personal-google-tasks-list" });
       for (const task of tasks) {
@@ -201,7 +216,6 @@ export class TasksView extends ItemView {
               const failure = diagnostic(error, "task-update");
               reportFailure("update", failure);
               this.error = (failure.context === "task-update" ? "Could not update task. " : "") + failureMessage(failure);
-              this.refreshQueued = false;
               this.render();
             }
           }).finally(() => {

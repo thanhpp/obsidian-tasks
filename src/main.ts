@@ -11,11 +11,13 @@ export const DEFAULT_CLIENT_ID = "11253101815-sneji402lk7japeaa50haq8nf4v2pl4l.a
 export function effectiveClientId(override: string): string { return override.trim() || DEFAULT_CLIENT_ID; }
 
 export type StorageMode = "memory" | "keyring" | "ssh";
-type Saved = { clientId: string; storageMode?: StorageMode; sshPath?: string; ciphertext?: string; profile?: string; hasSecret?: boolean; writeProfile?: string; writeClientId?: string; refreshDisabled?: boolean };
+type Saved = { clientId: string; taskRange?: 1 | 7; showYesterday?: boolean; storageMode?: StorageMode; sshPath?: string; ciphertext?: string; profile?: string; hasSecret?: boolean; writeProfile?: string; writeClientId?: string; refreshDisabled?: boolean };
 type SshRecord = { version: 1; clientId: string; profile: string; refresh: string; secret: string; writable: boolean };
 export default class TasksPlugin extends Plugin {
   clientId = "";
   clientSecret = "";
+  taskRange: 1 | 7 = 1;
+  showYesterday = true;
   session: OAuthSession | null = null;
   storageMode: StorageMode = process.platform === "linux" ? "keyring" : "memory";
   sshPath = "";
@@ -33,7 +35,7 @@ export default class TasksPlugin extends Plugin {
   private credentialOperations: Promise<void> = Promise.resolve();
 
   private settingsData(): Saved {
-    return { clientId: this.clientId, storageMode: this.storageMode, ...(this.storageMode === "ssh" && this.sshPath ? { sshPath: this.sshPath } : {}), ...(this.storageMode === "ssh" && this.ciphertext ? { ciphertext: this.ciphertext } : {}), ...(this.storageMode !== "memory" && this.profile ? { profile: this.profile, hasSecret: this.hasSecret, ...(this.refreshDisabled ? { refreshDisabled: true } : {}), ...(this.writeProfile === this.profile ? { writeProfile: this.writeProfile, writeClientId: this.writeClientId } : {}) } : {}) };
+    return { clientId: this.clientId, taskRange: this.taskRange, showYesterday: this.showYesterday, storageMode: this.storageMode, ...(this.storageMode === "ssh" && this.sshPath ? { sshPath: this.sshPath } : {}), ...(this.storageMode === "ssh" && this.ciphertext ? { ciphertext: this.ciphertext } : {}), ...(this.storageMode !== "memory" && this.profile ? { profile: this.profile, hasSecret: this.hasSecret, ...(this.refreshDisabled ? { refreshDisabled: true } : {}), ...(this.writeProfile === this.profile ? { writeProfile: this.writeProfile, writeClientId: this.writeClientId } : {}) } : {}) };
   }
   private persistSettings(epoch?: number): Promise<void> {
     const operation = this.saves.catch(() => {}).then(async () => {
@@ -52,6 +54,8 @@ export default class TasksPlugin extends Plugin {
   async onload(): Promise<void> {
     const data = await this.loadData() as Partial<Saved> | null;
     if (typeof data?.clientId === "string") this.clientId = data.clientId.trim();
+    if (data?.taskRange === 1 || data?.taskRange === 7) this.taskRange = data.taskRange;
+    if (typeof data?.showYesterday === "boolean") this.showYesterday = data.showYesterday;
     if (data?.storageMode === "memory" || data?.storageMode === "keyring" || data?.storageMode === "ssh") this.storageMode = data.storageMode;
     else if (data?.storageMode !== undefined) this.storageMode = "memory";
     if (this.storageMode === "ssh" && typeof data?.sshPath === "string") this.sshPath = data.sshPath;
@@ -278,6 +282,15 @@ export default class TasksPlugin extends Plugin {
     this.clientId = override;
     await this.persistSettings();
     await pending;
+  }
+  setTaskPreferences(range: 1 | 7, showYesterday: boolean): void {
+    if (this.taskRange === range && this.showYesterday === showYesterday) return;
+    this.taskRange = range;
+    this.showYesterday = showYesterday;
+    for (const leaf of this.app.workspace.getLeavesOfType(VIEW_TYPE)) {
+      if (leaf.view instanceof TasksView) leaf.view.preferencesChanged();
+    }
+    void this.persistSettings().catch(() => { new Notice("Could not save task display preferences. They may reset after restarting."); });
   }
   async openView(): Promise<void> {
     let leaf: WorkspaceLeaf | null = this.app.workspace.getLeavesOfType(VIEW_TYPE)[0] ?? null;
