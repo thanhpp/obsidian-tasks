@@ -3,6 +3,7 @@ import type TasksPlugin from "./main";
 import type { OAuthSession } from "./oauth";
 import { localDates } from "./task-dates";
 import { fetchTasks, updateTaskStatus, Task } from "./tasks";
+import { DiagnosticError, diagnostic, failureMessage, reportFailure } from "./diagnostics";
 
 export const VIEW_TYPE = "personal-google-tasks-view";
 
@@ -21,6 +22,7 @@ export class TasksView extends ItemView {
   private cancelIdleWait: (() => void) | null = null;
   private idleSession: typeof this.plugin.session = null;
   private writing = false;
+  private reloadAfterUpdate = false;
 
   constructor(leaf: WorkspaceLeaf, private plugin: TasksPlugin) { super(leaf); }
   getViewType(): string { return VIEW_TYPE; }
@@ -81,6 +83,8 @@ export class TasksView extends ItemView {
     if (!this.viewIsOpen) return;
     const session = this.plugin.session;
     if (!session?.connected) { this.render(); return; }
+    const reload = this.reloadAfterUpdate;
+    this.reloadAfterUpdate = false;
     const seq = ++this.sequence;
     this.loading = true;
     const previousError = this.error;
@@ -95,9 +99,12 @@ export class TasksView extends ItemView {
       if (seq !== this.sequence || session !== this.plugin.session) return;
       unchanged = this.tasks.length > 0 && !previousError && JSON.stringify(previousDates) === JSON.stringify(dates) && JSON.stringify(this.tasks) === JSON.stringify(tasks);
       if (!unchanged) this.tasks = tasks;
-    } catch {
+    } catch (error) {
       if (seq !== this.sequence || session !== this.plugin.session) return;
-      this.error = session.connected ? "Could not load tasks. Check your connection and try refreshing or signing in again." : "Session expired. Please sign in again.";
+      const failure = diagnostic(error, "task-load");
+      reportFailure(reload ? "reload" : "load", failure);
+      const context = failure.context === "list-load" ? "Could not load task lists. " : failure.context === "task-load" ? "Could not load tasks from a list. " : "";
+      this.error = (reload ? "Task updated, but the follow-up reload failed. " : "") + context + failureMessage(failure);
     } finally {
       if (seq === this.sequence && session === this.plugin.session) { this.loading = false; if (!unchanged) this.render(); }
     }
@@ -176,7 +183,7 @@ export class TasksView extends ItemView {
           const isCurrent = () => this.viewIsOpen && this.plugin.session === session && this.tasksSession === session && this.tasks.includes(task);
           if (!isCurrent() || this.writing) return;
           if (this.loading || this.refreshPromise) { new Notice("Tasks are refreshing. Please retry in a moment."); return; }
-          if (!session.canWrite) { this.error = "Reconnect and grant full Tasks permission to update tasks."; this.render(); return; }
+          if (!session.canWrite) { reportFailure("update", new DiagnosticError("permission", "denied")); this.error = "Reconnect and grant full Tasks permission to update tasks."; this.render(); return; }
           if (!session.tryBeginOperation()) { new Notice("Tasks are busy. Please retry in a moment."); return; }
           this.writing = true;
           this.sequence++;
@@ -184,13 +191,16 @@ export class TasksView extends ItemView {
           checkbox.disabled = true;
           void updateTaskStatus(session, task, status, isCurrent).then(() => {
             if (!this.viewIsOpen || session !== this.plugin.session) return;
+            if (this.refreshQueued) this.reloadAfterUpdate = true;
             task.status = status;
             checkbox.checked = status === "completed";
             checkbox.setAttribute("aria-label", `Mark ${task.title} ${status === "completed" ? "incomplete" : "complete"}`);
             title.toggleClass("personal-google-tasks-completed", checkbox.checked);
-          }).catch(() => {
+          }).catch(error => {
             if (this.viewIsOpen && session === this.plugin.session) {
-              this.error = "Could not update task. Please retry or reconnect.";
+              const failure = diagnostic(error, "task-update");
+              reportFailure("update", failure);
+              this.error = (failure.context === "task-update" ? "Could not update task. " : "") + failureMessage(failure);
               this.refreshQueued = false;
               this.render();
             }

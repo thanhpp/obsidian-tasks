@@ -1,5 +1,6 @@
 import { FileSystemAdapter, Plugin, WorkspaceLeaf, Notice } from "obsidian";
 import { OAuthSession } from "./oauth";
+import { diagnostic, failureMessage, reportFailure } from "./diagnostics";
 import { Keyring, newProfile } from "./credentials";
 import { TasksView, VIEW_TYPE } from "./sidebar";
 import { TasksSettings } from "./settings";
@@ -361,11 +362,13 @@ export default class TasksPlugin extends Plugin {
         new Notice(keyringSaved ? "Could not save credential settings. Credentials are session-only; sign in again after restarting Obsidian." : "Could not save credentials to the Linux keyring. Sign in again after restarting Obsidian.");
         this.updateViews(true);
       }
-    } catch {
+    } catch (error) {
       if (this.pendingSession === session) this.pendingSession = null;
       if (this.disposed || current !== this.generation) return;
       session.cancel();
-      new Notice("Google sign-in failed or full Tasks permission was not granted. Please reconnect and try again.");
+      const failure = diagnostic(error, "token-exchange");
+      reportFailure("sign-in", failure);
+      new Notice(failureMessage(failure));
       this.updateViews();
     }
   }

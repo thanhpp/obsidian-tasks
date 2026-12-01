@@ -1,5 +1,6 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { createServer, Server } from "node:http";
+import { DiagnosticError, diagnostic } from "./diagnostics";
 
 const SCOPE = "https://www.googleapis.com/auth/tasks";
 const TOKEN_URL = "https://oauth2.googleapis.com/token";
@@ -57,18 +58,21 @@ export class OAuthSession {
   private async tokenRequest(params: URLSearchParams): Promise<TokenResponse> {
     params.set("client_id", this.clientId);
     if (this.clientSecret) params.set("client_secret", this.clientSecret);
-    const response = await fetch(TOKEN_URL, {
+    const authorization = params.get("grant_type") === "authorization_code";
+    const stage = authorization ? "token-exchange" : "token-refresh";
+    let response: Response;
+    try { response = await fetch(TOKEN_URL, {
       method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" },
       body: params, signal: this.controller.signal,
-    });
-    if (!response.ok) throw new Error("Authorization expired or failed. Please sign in again.");
-    const result = await response.json() as TokenResponse;
+    }); } catch { throw new DiagnosticError(stage, "network"); }
+    if (!response.ok) throw new DiagnosticError(stage, "http", response.status);
+    let result: TokenResponse;
+    try { result = await response.json() as TokenResponse; } catch { throw new DiagnosticError(authorization ? "token-response" : "token-refresh", "invalid-response"); }
     if (this.controller.signal.aborted) throw new Error("Sign-in cancelled.");
-    if (!result.access_token || typeof result.expires_in !== "number") throw new Error("Invalid authorization response. Please sign in again.");
+    if (!result || !result.access_token || typeof result.expires_in !== "number") throw new DiagnosticError(authorization ? "token-response" : "token-refresh", "invalid-response");
     // RFC 6749 sections 5.1 and 6: omitted scope means identical to the requested scope.
     const scope = result.scope;
-    const authorization = params.get("grant_type") === "authorization_code";
-    if (authorization && scope !== undefined && !scope.split(/\s+/).includes(SCOPE)) throw new Error("Full Tasks permission was not granted. Reconnect and grant access.");
+    if (authorization && scope !== undefined && !scope.split(/\s+/).includes(SCOPE)) throw new DiagnosticError("permission", "denied");
     if (!authorization && scope !== undefined && !scope.split(/\s+/).includes(SCOPE)) {
       this.writable = false;
       if (this.onScopeNarrowed) await this.onScopeNarrowed();
@@ -108,20 +112,20 @@ export class OAuthSession {
         const validState = Buffer.byteLength(received) === Buffer.byteLength(state) && timingSafeEqual(Buffer.from(received), Buffer.from(state));
         if (!validState) { res.writeHead(400).end("Invalid authorization response."); return; }
         const authCode = url.searchParams.get("code");
-        if (!authCode) { res.writeHead(400).end("Sign-in was not completed. You may close this tab."); finish(new Error("Sign-in was cancelled or denied.")); return; }
+        if (!authCode) { res.writeHead(400).end("Sign-in was not completed. You may close this tab."); finish(new DiagnosticError("sign-in-callback", "denied")); return; }
         res.writeHead(200, { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" }).end("Sign-in received. You may close this tab.");
         const address = this.server?.address();
-        if (!address || typeof address === "string") { finish(new Error("Sign-in listener failed.")); return; }
+        if (!address || typeof address === "string") { finish(new DiagnosticError("sign-in-listener", "unavailable")); return; }
         finish(undefined, { code: authCode, redirect: `http://127.0.0.1:${address.port}/callback` });
       });
-      this.server.on("error", () => finish(new Error("Could not start the local sign-in listener.")));
-      timer = setTimeout(() => finish(new Error("Sign-in timed out. Please try again.")), 180_000);
+      this.server.on("error", () => finish(new DiagnosticError("sign-in-listener", "unavailable")));
+      timer = setTimeout(() => finish(new DiagnosticError("sign-in-timeout", "timeout")), 180_000);
       this.server.listen(0, "127.0.0.1", () => {
         const address = this.server?.address();
-        if (!address || typeof address === "string") { finish(new Error("Sign-in listener failed.")); return; }
+        if (!address || typeof address === "string") { finish(new DiagnosticError("sign-in-listener", "unavailable")); return; }
         const redirect = `http://127.0.0.1:${address.port}/callback`;
         const params = new URLSearchParams({ client_id: this.clientId, redirect_uri: redirect, response_type: "code", scope: SCOPE, state, code_challenge: challenge, code_challenge_method: "S256", access_type: "offline", prompt: "consent" });
-        void shell.openExternal(`https://accounts.google.com/o/oauth2/v2/auth?${params}`).catch(() => finish(new Error("Could not open the browser.")));
+        void shell.openExternal(`https://accounts.google.com/o/oauth2/v2/auth?${params}`).catch(() => finish(new DiagnosticError("sign-in-browser", "unavailable")));
       });
     });
     await this.tokenRequest(new URLSearchParams({ code: code.code, redirect_uri: code.redirect, code_verifier: verifier, grant_type: "authorization_code" }));
@@ -129,11 +133,11 @@ export class OAuthSession {
 
   async token(forceRefresh = false): Promise<string> {
     if (!forceRefresh && this.accessToken && Date.now() < this.expiresAt - 60_000) return this.accessToken;
-    if (!this.refreshToken) throw new Error("Please sign in again to reconnect Google Tasks.");
+    if (!this.refreshToken) throw new DiagnosticError("token-refresh", "unavailable");
     if (!this.tokenPromise) {
       this.tokenPromise = this.tokenRequest(new URLSearchParams({ refresh_token: this.refreshToken, grant_type: "refresh_token" }))
         .then(result => result.access_token!)
-        .catch(() => { this.accessToken = ""; this.refreshToken = ""; throw new Error("Session expired. Please sign in again."); })
+        .catch(error => { this.accessToken = ""; this.refreshToken = ""; throw diagnostic(error, "token-refresh"); })
         .finally(() => { this.tokenPromise = null; });
     }
     return this.tokenPromise;
