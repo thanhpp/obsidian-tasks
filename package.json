@@ -1,0 +1,14 @@
+{
+  "name": "personal-google-tasks",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "check": "bun --bun tsc --noEmit",
+    "build": "bun build ./src/main.ts --target=node --format=cjs --external=obsidian --external=electron --external=node:* --outfile=main.js"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "obsidian": "^1.11.4",
+    "typescript": "^5.0.0"
+  }
+}

@@ -1,0 +1,58 @@
+.personal-google-tasks .personal-google-tasks-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--size-4-2);
+}
+
+.personal-google-tasks .personal-google-tasks-header h2 {
+  margin: 0;
+}
+
+.personal-google-tasks .personal-google-tasks-menu {
+  flex: none;
+}
+
+.personal-google-tasks .personal-google-tasks-date {
+  margin: var(--size-4-4) 0 var(--size-4-2);
+  color: var(--text-muted);
+  font-size: var(--font-ui-small);
+  font-weight: var(--font-medium);
+}
+
+.personal-google-tasks .personal-google-tasks-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.personal-google-tasks .personal-google-tasks-row {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--size-4-3);
+  padding: var(--size-4-1) 0;
+  font-size: var(--font-ui-small);
+}
+
+.personal-google-tasks .personal-google-tasks-marker {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  margin-top: 0.2em;
+  border: 1px solid var(--text-muted);
+  border-radius: 50%;
+}
+
+.personal-google-tasks .personal-google-tasks-content {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.personal-google-tasks .personal-google-tasks-list-name {
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+}
+
+.personal-google-tasks .personal-google-tasks-completed {
+  text-decoration: line-through;
+}

@@ -1,0 +1,208 @@
+import { ItemView, Menu, Notice, setIcon, WorkspaceLeaf } from "obsidian";
+import type TasksPlugin from "./main";
+import type { OAuthSession } from "./oauth";
+import { localDates } from "./task-dates";
+import { fetchTasks, updateTaskStatus, Task } from "./tasks";
+
+export const VIEW_TYPE = "personal-google-tasks-view";
+
+export class TasksView extends ItemView {
+  private tasks: Task[] = [];
+  private tasksSession: OAuthSession | null = null;
+  private dates: string[] = [];
+  private range: 1 | 7 = 1;
+  private loading = false;
+  private error = "";
+  private sequence = 0;
+  private viewIsOpen = false;
+  private timer: ReturnType<typeof setInterval> | null = null;
+  private refreshPromise: Promise<void> | null = null;
+  private refreshQueued = false;
+  private cancelIdleWait: (() => void) | null = null;
+  private idleSession: typeof this.plugin.session = null;
+  private writing = false;
+
+  constructor(leaf: WorkspaceLeaf, private plugin: TasksPlugin) { super(leaf); }
+  getViewType(): string { return VIEW_TYPE; }
+  getDisplayText(): string { return "Upcoming Google Tasks"; }
+  getIcon(): string { return "list-todo"; }
+  async onOpen(): Promise<void> { this.viewIsOpen = true; this.syncTimer(); if (this.plugin.session?.connected) await this.refresh(); else this.render(); }
+  async onClose(): Promise<void> { this.stop(); }
+  stop(): void { this.viewIsOpen = false; this.sequence++; this.cancelIdleWait?.(); this.cancelIdleWait = null; this.idleSession = null; this.syncTimer(); }
+
+  private syncSession(): boolean {
+    const session = this.plugin.session;
+    if (this.tasksSession === session) return false;
+    this.tasksSession = session;
+    this.tasks = [];
+    this.dates = [];
+    this.error = "";
+    this.loading = false;
+    this.sequence++;
+    return true;
+  }
+
+  private syncTimer(): void {
+    if (this.viewIsOpen && this.plugin.session?.connected) {
+      if (!this.timer) this.timer = setInterval(() => { void this.refresh(); }, 300_000);
+    } else if (this.timer) { clearInterval(this.timer); this.timer = null; }
+  }
+
+  async refresh(): Promise<void> {
+    if (this.viewIsOpen && this.syncSession()) this.render();
+    if (!this.viewIsOpen || !this.plugin.session?.connected) { this.cancelIdleWait?.(); this.cancelIdleWait = null; this.idleSession = null; this.syncTimer(); this.render(); return; }
+    this.syncTimer();
+    if (this.writing || this.refreshPromise) { this.refreshQueued = true; return; }
+    const session = this.plugin.session;
+    if (this.idleSession && this.idleSession !== session) { this.cancelIdleWait?.(); this.cancelIdleWait = null; this.idleSession = null; }
+    if (!session.tryBeginOperation()) {
+      if (!this.cancelIdleWait) {
+        this.idleSession = session;
+        this.cancelIdleWait = session.whenIdle(() => {
+          this.cancelIdleWait = null;
+          this.idleSession = null;
+          void this.refresh();
+        });
+      }
+      return;
+    }
+    this.cancelIdleWait?.();
+    this.cancelIdleWait = null;
+    this.idleSession = null;
+    this.refreshPromise = this.loadTasks();
+    try { await this.refreshPromise; } finally {
+      this.refreshPromise = null;
+      session.endOperation();
+      if (this.refreshQueued) { this.refreshQueued = false; void this.refresh(); }
+    }
+  }
+
+  private async loadTasks(): Promise<void> {
+    if (!this.viewIsOpen) return;
+    const session = this.plugin.session;
+    if (!session?.connected) { this.render(); return; }
+    const seq = ++this.sequence;
+    this.loading = true;
+    const previousError = this.error;
+    let unchanged = false;
+    this.error = "";
+    const dates = localDates(this.range);
+    const previousDates = this.dates;
+    this.dates = dates;
+    if (!this.tasks.length) this.render();
+    try {
+      const tasks = await fetchTasks(session, dates);
+      if (seq !== this.sequence || session !== this.plugin.session) return;
+      unchanged = this.tasks.length > 0 && !previousError && JSON.stringify(previousDates) === JSON.stringify(dates) && JSON.stringify(this.tasks) === JSON.stringify(tasks);
+      if (!unchanged) this.tasks = tasks;
+    } catch {
+      if (seq !== this.sequence || session !== this.plugin.session) return;
+      this.error = session.connected ? "Could not load tasks. Check your connection and try refreshing or signing in again." : "Session expired. Please sign in again.";
+    } finally {
+      if (seq === this.sequence && session === this.plugin.session) { this.loading = false; if (!unchanged) this.render(); }
+    }
+  }
+
+  private showMenu(button: HTMLButtonElement): void {
+    const menu = new Menu();
+    menu.addItem(item => item.setTitle("Refresh").setIcon("refresh-cw").onClick(() => { void this.refresh(); }));
+    menu.addItem(item => item.setTitle("Disconnect").setIcon("log-out").onClick(() => { void this.plugin.disconnect(); }));
+    menu.addSeparator();
+    for (const [label, range] of [["Today", 1], ["Next 7 days", 7]] as const) {
+      menu.addItem(item => item.setTitle(label).setChecked(this.range === range).onClick(() => {
+        if (!this.viewIsOpen || !this.plugin.session?.connected || this.range === range) return;
+        this.range = range;
+        this.sequence++;
+        void this.refresh();
+      }));
+    }
+    const rect = button.getBoundingClientRect();
+    menu.showAtPosition({ x: rect.right, y: rect.bottom }, button.ownerDocument);
+  }
+
+  render(): void {
+    if (!this.viewIsOpen) return;
+    this.syncSession();
+    this.syncTimer();
+    const root = this.contentEl;
+    root.empty();
+    root.addClass("personal-google-tasks");
+    const header = root.createDiv({ cls: "personal-google-tasks-header" });
+    header.createEl("h2", { text: "Upcoming Google Tasks" });
+    const session = this.plugin.session;
+    if (!session) {
+      this.sequence++;
+      this.loading = false;
+      this.tasks = [];
+      this.error = "";
+      root.createEl("p", { text: "Sign in to view your tasks. Linux keyring can retain refresh credentials; otherwise sign-in is session-only." });
+      root.createEl("button", { text: "Sign in" }).addEventListener("click", () => { void this.plugin.signIn(); });
+      return;
+    }
+    if (!session.connected) {
+      if (this.error) {
+        root.createEl("p", { text: this.error });
+        root.createEl("button", { text: "Sign in again" }).addEventListener("click", () => { void this.plugin.signIn(); });
+      }
+      else root.createEl("p", { text: "Waiting for sign-in in your browser…" });
+      root.createEl("button", { text: "Cancel / disconnect" }).addEventListener("click", () => { void this.plugin.disconnect(); });
+      return;
+    }
+    if (!session.canWrite) root.createEl("button", { text: "Reconnect to enable task updates" }).addEventListener("click", () => { void this.plugin.signIn(); });
+    const button = header.createEl("button", { cls: "personal-google-tasks-menu clickable-icon", attr: { "aria-label": "Task options", "aria-haspopup": "menu", type: "button", title: "Task options" } });
+    setIcon(button, "settings");
+    button.addEventListener("click", () => this.showMenu(button));
+    if (this.loading && !this.tasks.length) { root.createEl("p", { text: "Loading tasks…" }); return; }
+    if (this.error) { root.createEl("p", { text: this.error }); if (!this.tasks.length) return; }
+    if (!this.tasks.length) { root.createEl("p", { text: this.range === 1 ? "No tasks due today." : "No tasks due in the next seven days." }); return; }
+    const [today, tomorrow] = localDates(2);
+    for (const date of this.dates) {
+      const tasks = this.tasks.filter(task => task.due === date);
+      if (!tasks.length) continue;
+      const [year, month, day] = date.split("-").map(Number);
+      const heading = date === today ? "Today" : date === tomorrow ? "Tomorrow" : new Date(year, month - 1, day).toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short" });
+      root.createEl("h3", { text: heading, cls: "personal-google-tasks-date" });
+      const list = root.createEl("ul", { cls: "personal-google-tasks-list" });
+      for (const task of tasks) {
+        const row = list.createEl("li", { cls: "personal-google-tasks-row" });
+        const checkbox = row.createEl("input", { attr: { type: "checkbox", "aria-label": `Mark ${task.title} ${task.status === "completed" ? "incomplete" : "complete"}` } });
+        checkbox.checked = task.status === "completed";
+        const content = row.createDiv({ cls: "personal-google-tasks-content" });
+        const title = content.createDiv({ text: task.title });
+        title.toggleClass("personal-google-tasks-completed", checkbox.checked);
+        checkbox.addEventListener("change", () => {
+          const status = checkbox.checked ? "completed" : "needsAction";
+          checkbox.checked = task.status === "completed";
+          const isCurrent = () => this.viewIsOpen && this.plugin.session === session && this.tasksSession === session && this.tasks.includes(task);
+          if (!isCurrent() || this.writing) return;
+          if (this.loading || this.refreshPromise) { new Notice("Tasks are refreshing. Please retry in a moment."); return; }
+          if (!session.canWrite) { this.error = "Reconnect and grant full Tasks permission to update tasks."; this.render(); return; }
+          if (!session.tryBeginOperation()) { new Notice("Tasks are busy. Please retry in a moment."); return; }
+          this.writing = true;
+          this.sequence++;
+          this.loading = false;
+          checkbox.disabled = true;
+          void updateTaskStatus(session, task, status, isCurrent).then(() => {
+            if (!this.viewIsOpen || session !== this.plugin.session) return;
+            task.status = status;
+            checkbox.checked = status === "completed";
+            checkbox.setAttribute("aria-label", `Mark ${task.title} ${status === "completed" ? "incomplete" : "complete"}`);
+            title.toggleClass("personal-google-tasks-completed", checkbox.checked);
+          }).catch(() => {
+            if (this.viewIsOpen && session === this.plugin.session) {
+              this.error = "Could not update task. Please retry or reconnect.";
+              this.refreshQueued = false;
+              this.render();
+            }
+          }).finally(() => {
+            this.writing = false;
+            session.endOperation();
+            checkbox.disabled = false;
+            if (this.refreshQueued) { this.refreshQueued = false; void this.refresh(); }
+          });
+        });
+        content.createDiv({ text: task.list, cls: "personal-google-tasks-list-name" });
+      }
+    }
+  }
+}

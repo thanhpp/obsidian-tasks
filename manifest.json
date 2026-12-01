@@ -1,0 +1,9 @@
+{
+  "id": "personal-google-tasks",
+  "name": "Personal Google Tasks",
+  "version": "0.1.0",
+  "minAppVersion": "1.11.4",
+  "description": "View upcoming Google Tasks in the right sidebar.",
+  "author": "Personal",
+  "isDesktopOnly": true
+}
