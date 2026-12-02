@@ -206,7 +206,7 @@ export class TasksView extends ItemView {
     root.empty();
     root.addClass("personal-google-tasks");
     const header = root.createDiv({ cls: "personal-google-tasks-header" });
-    header.createEl("h2", { text: "Upcoming Google Tasks" });
+    const sidebarHeading = header.createEl("h2", { text: "Google Tasks" });
     const session = this.plugin.session;
     if (!session) {
       this.sequence++;
@@ -244,9 +244,12 @@ export class TasksView extends ItemView {
       root.createEl("p", { text: this.plugin.showYesterday ? `No tasks due yesterday or ${period}.` : `No tasks due ${period}.` });
       return;
     }
+    const visibleTasks = this.tasks.filter(task => this.dates.includes(task.due));
+    const visibleLists = new Map(visibleTasks.map(task => [task.listId, task.list]));
+    if (visibleLists.size === 1) sidebarHeading.setText(visibleTasks[0].list);
     const [yesterday, today, tomorrow] = localDates(3, -1);
     for (const date of this.dates) {
-      const tasks = this.tasks.filter(task => task.due === date);
+      const tasks = visibleTasks.filter(task => task.due === date);
       if (!tasks.length) continue;
       const [year, month, day] = date.split("-").map(Number);
       const heading = date === yesterday ? "Yesterday" : date === today ? "Today" : date === tomorrow ? "Tomorrow" : new Date(year, month - 1, day).toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short" });

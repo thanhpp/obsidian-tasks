@@ -1,5 +1,6 @@
 import { App, Modal } from "obsidian";
 import type { TaskList } from "./tasks";
+import { isValidLocalDate } from "./task-dates";
 
 export type CreateTaskInput = { listId: string; title: string; due?: string };
 
@@ -37,8 +38,8 @@ export class CreateTaskModal extends Modal {
     const dueField = form.createDiv({ cls: "personal-google-tasks-modal-field" });
     dueField.createEl("label", { text: "Due date", attr: { for: "personal-google-tasks-due" } });
     const dueRow = dueField.createDiv({ cls: "personal-google-tasks-modal-date-row" });
-    const dueInput = dueRow.createEl("input", { attr: { id: "personal-google-tasks-due", type: "date" } });
-    dueInput.value = this.defaultDate;
+    const dueInput = dueRow.createEl("input", { attr: { id: "personal-google-tasks-due", type: "text", placeholder: "YYYY/MM/DD" } });
+    dueInput.value = this.defaultDate.replace(/-/g, "/");
     const clearButton = dueRow.createEl("button", { text: "Clear", attr: { type: "button" } });
 
     const errorEl = form.createDiv({ cls: "personal-google-tasks-modal-error", attr: { role: "alert" } });
@@ -75,7 +76,12 @@ export class CreateTaskModal extends Modal {
       const title = titleInput.value.trim();
       const listId = listSelect.value;
       if (!title || !listId) { syncState(); return; }
-      const due = dueInput.value || undefined;
+      const dueText = dueInput.value;
+      const due = dueText ? dueText.replace(/\//g, "-") : undefined;
+      if (dueText && (!/^\d{4}\/\d{2}\/\d{2}$/.test(dueText) || !due || !isValidLocalDate(due))) {
+        errorEl.setText("Enter a valid due date in YYYY/MM/DD format.");
+        return;
+      }
       submitting = true;
       errorEl.setText("");
       syncState();
