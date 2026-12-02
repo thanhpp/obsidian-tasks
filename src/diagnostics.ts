@@ -1,15 +1,15 @@
-export type Stage = "list-load" | "task-load" | "task-update" | "sign-in-listener" | "sign-in-browser" | "sign-in-timeout" | "sign-in-callback" | "token-exchange" | "token-response" | "permission" | "token-refresh";
+export type Stage = "list-load" | "task-load" | "task-update" | "task-create" | "sign-in-listener" | "sign-in-browser" | "sign-in-timeout" | "sign-in-callback" | "token-exchange" | "token-response" | "permission" | "token-refresh";
 export type Category = "network" | "http" | "invalid-response" | "denied" | "unavailable" | "timeout" | "unknown";
 
 export class DiagnosticError extends Error {
-  constructor(public readonly stage: Stage, public readonly category: Category, public readonly status?: number, public readonly context?: "list-load" | "task-load" | "task-update") { super("Operation failed"); }
+  constructor(public readonly stage: Stage, public readonly category: Category, public readonly status?: number, public readonly context?: "list-load" | "task-load" | "task-update" | "task-create") { super("Operation failed"); }
 }
 
 export function diagnostic(error: unknown, stage: Stage, category: Category = "unknown"): DiagnosticError {
   return error instanceof DiagnosticError ? error : new DiagnosticError(stage, category);
 }
 
-export function reportFailure(operation: "load" | "reload" | "update" | "sign-in", error: DiagnosticError): void {
+export function reportFailure(operation: "load" | "reload" | "update" | "create" | "sign-in", error: DiagnosticError): void {
   if (error instanceof SshPermissionError) { reportSshFailure("permission", null, "settings-write", "write-failed"); return; }
   if (error.status !== undefined) console.error("[Personal Google Tasks]", operation, error.stage, error.category, error.status);
   else console.error("[Personal Google Tasks]", operation, error.stage, error.category);
@@ -20,6 +20,7 @@ export function failureMessage(error: DiagnosticError): string {
     case "list-load": return "Could not load task lists. Check your connection and refresh, or sign in again.";
     case "task-load": return "Could not load tasks from a list. Check your connection and refresh, or sign in again.";
     case "task-update": return "Could not update task. Please retry or reconnect.";
+    case "task-create": return "Could not create task. Please retry or reconnect.";
     case "sign-in-listener": return "Could not start the local sign-in listener. Please try again.";
     case "sign-in-browser": return "Could not open the browser for sign-in. Check your browser settings and try again.";
     case "sign-in-timeout": return "Sign-in timed out. Please try again.";

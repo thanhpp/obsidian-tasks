@@ -2,13 +2,15 @@ import { ItemView, Menu, Notice, setIcon, WorkspaceLeaf } from "obsidian";
 import type TasksPlugin from "./main";
 import type { OAuthSession } from "./oauth";
 import { localDates } from "./task-dates";
-import { fetchTasks, updateTaskStatus, Task } from "./tasks";
+import { createTask, fetchTaskLists, fetchTasks, updateTaskStatus, Task, TaskList } from "./tasks";
 import { DiagnosticError, diagnostic, failureMessage, reportFailure } from "./diagnostics";
+import { CreateTaskModal } from "./create-task-modal";
 
 export const VIEW_TYPE = "personal-google-tasks-view";
 
 export class TasksView extends ItemView {
   private tasks: Task[] = [];
+  private lists: TaskList[] = [];
   private tasksSession: OAuthSession | null = null;
   private dates: string[] = [];
   private loading = false;
@@ -36,6 +38,7 @@ export class TasksView extends ItemView {
     if (this.tasksSession === session) return false;
     this.tasksSession = session;
     this.tasks = [];
+    this.lists = [];
     this.dates = [];
     this.error = "";
     this.loading = false;
@@ -119,6 +122,63 @@ export class TasksView extends ItemView {
     }
   }
 
+  private async openCreateTaskModal(session: OAuthSession): Promise<void> {
+    if (!this.viewIsOpen || this.plugin.session !== session || !session.connected || !session.canWrite) return;
+    if (this.writing) { new Notice("Tasks are busy. Please retry in a moment."); return; }
+    let lists = this.lists;
+    if (!lists.length) {
+      if (!session.tryBeginOperation()) { new Notice("Tasks are busy. Please retry in a moment."); return; }
+      try {
+        lists = await fetchTaskLists(session);
+        if (!this.viewIsOpen || this.plugin.session !== session || !session.connected || !session.canWrite) return;
+        this.lists = lists;
+      } catch (error) {
+        if (this.viewIsOpen && this.plugin.session === session) {
+          const failure = diagnostic(error, "list-load");
+          reportFailure("load", failure);
+          new Notice(failureMessage(failure));
+        }
+        return;
+      } finally {
+        session.endOperation();
+        if (this.refreshQueued) { this.refreshQueued = false; void this.refresh(); }
+      }
+    }
+    if (!lists.length) { new Notice("No Google Task lists found."); return; }
+    const defaultDate = localDates(1, 0)[0];
+    new CreateTaskModal(this.app, lists, defaultDate, async input => {
+      const isCurrent = () => this.viewIsOpen && this.plugin.session === session && this.tasksSession === session && session.connected && session.canWrite;
+      if (!isCurrent()) {
+        throw new Error("Reconnect and grant full Tasks permission to create tasks.");
+      }
+      if (this.writing || !session.tryBeginOperation()) {
+        throw new Error("Tasks are busy. Please retry in a moment.");
+      }
+      this.writing = true;
+      let created = false;
+      try {
+        await createTask(session, input.listId, input.title, input.due, isCurrent);
+        created = true;
+      } catch (error) {
+        const failure = diagnostic(error, "task-create");
+        reportFailure("create", failure);
+        const context = failure.context === "task-create" ? "Could not create task. " : "";
+        throw new Error(context + failureMessage(failure));
+      } finally {
+        this.writing = false;
+        session.endOperation();
+        if (!created && this.refreshQueued) { this.refreshQueued = false; void this.refresh(); }
+      }
+      if (this.viewIsOpen && this.plugin.session === session) {
+        if (!input.due || !this.dates.includes(input.due)) {
+          new Notice("Task created in Google Tasks (not shown in the current date range).");
+        }
+        this.refreshQueued = false;
+        void this.refresh();
+      }
+    }).open();
+  }
+
   private showMenu(button: HTMLButtonElement): void {
     const menu = new Menu();
     menu.addItem(item => item.setTitle("Refresh").setIcon("refresh-cw").onClick(() => { void this.refresh(); }));
@@ -152,6 +212,7 @@ export class TasksView extends ItemView {
       this.sequence++;
       this.loading = false;
       this.tasks = [];
+      this.lists = [];
       this.error = "";
       root.createEl("p", { text: "Sign in to view your tasks. Linux keyring can retain refresh credentials; otherwise sign-in is session-only." });
       root.createEl("button", { text: "Sign in" }).addEventListener("click", () => { void this.plugin.signIn(); });
@@ -167,7 +228,13 @@ export class TasksView extends ItemView {
       return;
     }
     if (!session.canWrite) root.createEl("button", { text: "Reconnect to enable task updates" }).addEventListener("click", () => { void this.plugin.signIn(); });
-    const button = header.createEl("button", { cls: "personal-google-tasks-menu clickable-icon", attr: { "aria-label": "Task options", "aria-haspopup": "menu", type: "button", title: "Task options" } });
+    const actions = header.createDiv({ cls: "personal-google-tasks-actions" });
+    if (session.canWrite) {
+      const addButton = actions.createEl("button", { cls: "personal-google-tasks-add clickable-icon", attr: { "aria-label": "Add task", type: "button", title: "Add task" } });
+      setIcon(addButton, "plus");
+      addButton.addEventListener("click", () => { void this.openCreateTaskModal(session); });
+    }
+    const button = actions.createEl("button", { cls: "personal-google-tasks-menu clickable-icon", attr: { "aria-label": "Task options", "aria-haspopup": "menu", type: "button", title: "Task options" } });
     setIcon(button, "settings");
     button.addEventListener("click", () => this.showMenu(button));
     if (this.loading && !this.tasks.length) { root.createEl("p", { text: "Loading tasks…" }); return; }
