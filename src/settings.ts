@@ -17,17 +17,6 @@ export class TasksSettings extends PluginSettingTab {
     ];
   }
 
-  display(): void {
-    const { containerEl } = this;
-    containerEl.empty();
-    containerEl.createEl("p", { text: "Only refresh credentials and an optional client secret may be saved. Access tokens stay in memory; other installed plugins can access session memory." });
-    this.renderStorage(new Setting(containerEl), () => this.display());
-    if (this.plugin.storageMode === "ssh") this.renderSsh(new Setting(containerEl));
-    this.renderClientId(new Setting(containerEl));
-    this.renderSecret(new Setting(containerEl));
-    this.renderOpen(new Setting(containerEl));
-  }
-
   private renderStorage(setting: Setting, refresh: () => void): void {
     setting.setName("Credential storage").setDesc("Changing storage disconnects and requires a new sign-in. Unavailable storage falls back to this session only.")
       .addDropdown(dropdown => dropdown.addOption("memory", "In memory").addOption("keyring", "Linux keyring").addOption("ssh", "SSH key file").setValue(this.plugin.storageMode).onChange(async value => { await this.plugin.saveStorageMode(value as StorageMode); refresh(); }));

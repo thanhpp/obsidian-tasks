@@ -10,7 +10,11 @@ A desktop-only Obsidian plugin showing Google Tasks in the right sidebar, groupe
 
 ## Build and install
 
-Requires Bun and Obsidian desktop 1.11.4 or newer. From this repository run `bun install`, `bun run check`, and `bun run build`. Copy `manifest.json`, `styles.css`, and the generated `main.js` into your vault's `.obsidian/plugins/personal-google-tasks/` directory, then enable the plugin in Obsidian. This build/install step is manual; the plugin does not modify notes or install itself.
+Requires Bun and Obsidian desktop 1.13.0 or newer. From this repository run `bun install`, `bun run check`, and `bun run build`. Copy `manifest.json`, `styles.css`, and the generated `main.js` into your vault's `.obsidian/plugins/personal-google-tasks/` directory, then enable the plugin in Obsidian. This build/install step is manual; the plugin does not modify notes or install itself.
+
+## Future releases
+
+For a future release, update the manifest version and push a matching `x.y.z` tag (without a `v` prefix). The release workflow checks the version, builds and attests the three plugin files, and creates a draft release for review.
 
 ## Privacy and limitations
 

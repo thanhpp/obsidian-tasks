@@ -1,6 +1,6 @@
 {
   "name": "personal-google-tasks",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "private": true,
   "scripts": {
     "check": "bun --bun tsc --noEmit",
