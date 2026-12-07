@@ -56,11 +56,11 @@ function run(command: string, args: string[], input: string, handle: FileHandle,
     const finish = (reason?: SshReason) => {
       if (done) return;
       done = true;
-      clearTimeout(timer);
+      window.clearTimeout(timer);
       if (!reason) resolveOutput(Buffer.concat(chunks).toString("utf8"));
       else reject(unavailable(stage, reason));
     };
-    const timer = setTimeout(() => { child.kill("SIGKILL"); finish("timeout"); }, TIMEOUT);
+    const timer = window.setTimeout(() => { child.kill("SIGKILL"); finish("timeout"); }, TIMEOUT);
     child.on("error", () => finish("spawn"));
     child.stdout!.on("error", () => { child.kill("SIGKILL"); finish("io"); });
     child.stdout!.on("data", (chunk: Buffer) => {

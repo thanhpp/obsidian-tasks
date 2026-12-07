@@ -17,7 +17,7 @@ export class TasksView extends ItemView {
   private error = "";
   private sequence = 0;
   private viewIsOpen = false;
-  private timer: ReturnType<typeof setInterval> | null = null;
+  private timer: { window: Window; id: number } | null = null;
   private refreshPromise: Promise<void> | null = null;
   private refreshQueued = false;
   private cancelIdleWait: (() => void) | null = null;
@@ -48,8 +48,11 @@ export class TasksView extends ItemView {
 
   private syncTimer(): void {
     if (this.viewIsOpen && this.plugin.session?.connected) {
-      if (!this.timer) this.timer = setInterval(() => { void this.refresh(); }, 300_000);
-    } else if (this.timer) { clearInterval(this.timer); this.timer = null; }
+      if (!this.timer) {
+        const owner = this.contentEl.ownerDocument.defaultView ?? window;
+        this.timer = { window: owner, id: owner.setInterval(() => { void this.refresh(); }, 300_000) };
+      }
+    } else if (this.timer) { this.timer.window.clearInterval(this.timer.id); this.timer = null; }
   }
 
   async refresh(): Promise<void> {

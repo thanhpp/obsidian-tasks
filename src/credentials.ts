@@ -22,10 +22,10 @@ export class Keyring {
       const finish = (ok: boolean) => {
         if (finished) return;
         finished = true;
-        clearTimeout(timer);
+        window.clearTimeout(timer);
         if (ok) resolve(output.replace(/\r?\n$/, "")); else reject(new Error("Keyring unavailable"));
       };
-      const timer = setTimeout(() => { child.kill("SIGKILL"); finish(false); }, 5000);
+      const timer = window.setTimeout(() => { child.kill("SIGKILL"); finish(false); }, 5000);
       child.on("error", () => finish(false));
       child.stdout.on("data", (chunk: Buffer) => {
         output += chunk.toString("utf8");

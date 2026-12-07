@@ -1,10 +1,11 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { createServer, Server } from "node:http";
 import { DiagnosticError, diagnostic } from "./diagnostics";
+import { shell } from "electron";
+import { requestCurrent } from "./request";
 
 const SCOPE = "https://www.googleapis.com/auth/tasks";
 const TOKEN_URL = "https://oauth2.googleapis.com/token";
-const { shell } = require("electron") as { shell: { openExternal(url: string): Promise<void> } };
 
 type TokenResponse = { access_token?: string; refresh_token?: string; expires_in?: number; scope?: string };
 
@@ -56,18 +57,19 @@ export class OAuthSession {
   }
 
   private async tokenRequest(params: URLSearchParams): Promise<TokenResponse> {
+    if (this.controller.signal.aborted) throw new Error("Sign-in cancelled.");
     params.set("client_id", this.clientId);
     if (this.clientSecret) params.set("client_secret", this.clientSecret);
     const authorization = params.get("grant_type") === "authorization_code";
     const stage = authorization ? "token-exchange" : "token-refresh";
-    let response: Response;
-    try { response = await fetch(TOKEN_URL, {
+    let response;
+    try { response = await requestCurrent({ url: TOKEN_URL,
       method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" },
-      body: params, signal: this.controller.signal,
-    }); } catch { throw new DiagnosticError(stage, "network"); }
-    if (!response.ok) throw new DiagnosticError(stage, "http", response.status);
+      body: params.toString(),
+    }, () => !this.controller.signal.aborted); } catch { throw new DiagnosticError(stage, "network"); }
+    if (response.status < 200 || response.status >= 300) throw new DiagnosticError(stage, "http", response.status);
     let result: TokenResponse;
-    try { result = await response.json() as TokenResponse; } catch { throw new DiagnosticError(authorization ? "token-response" : "token-refresh", "invalid-response"); }
+    try { result = response.json as TokenResponse; } catch { throw new DiagnosticError(authorization ? "token-response" : "token-refresh", "invalid-response"); }
     if (this.controller.signal.aborted) throw new Error("Sign-in cancelled.");
     if (!result || !result.access_token || typeof result.expires_in !== "number") throw new DiagnosticError(authorization ? "token-response" : "token-refresh", "invalid-response");
     // RFC 6749 sections 5.1 and 6: omitted scope means identical to the requested scope.
@@ -84,21 +86,23 @@ export class OAuthSession {
     if (result.refresh_token) {
       this.refreshToken = result.refresh_token;
       if (this.onRefresh) await this.onRefresh(result.refresh_token);
+      if (this.controller.signal.aborted) throw new Error("Sign-in cancelled.");
     }
     return result;
   }
 
   async signIn(): Promise<void> {
+    if (this.controller.signal.aborted) throw new Error("Sign-in cancelled.");
     const verifier = randomBytes(32).toString("base64url");
     const challenge = createHash("sha256").update(verifier).digest("base64url");
     const state = randomBytes(32).toString("base64url");
     const code = await new Promise<{ code: string; redirect: string }>((resolve, reject) => {
       let done = false;
-      let timer: ReturnType<typeof setTimeout>;
+      let timer: number;
       const finish = (error?: Error, result?: { code: string; redirect: string }) => {
         if (done) return;
         done = true;
-        clearTimeout(timer);
+        window.clearTimeout(timer);
         this.server?.close();
         this.server = null;
         this.cancelPending = null;
@@ -119,8 +123,9 @@ export class OAuthSession {
         finish(undefined, { code: authCode, redirect: `http://127.0.0.1:${address.port}/callback` });
       });
       this.server.on("error", () => finish(new DiagnosticError("sign-in-listener", "unavailable")));
-      timer = setTimeout(() => finish(new DiagnosticError("sign-in-timeout", "timeout")), 180_000);
+      timer = window.setTimeout(() => finish(new DiagnosticError("sign-in-timeout", "timeout")), 180_000);
       this.server.listen(0, "127.0.0.1", () => {
+        if (this.controller.signal.aborted) { finish(new Error("Sign-in cancelled.")); return; }
         const address = this.server?.address();
         if (!address || typeof address === "string") { finish(new DiagnosticError("sign-in-listener", "unavailable")); return; }
         const redirect = `http://127.0.0.1:${address.port}/callback`;
@@ -132,6 +137,7 @@ export class OAuthSession {
   }
 
   async token(forceRefresh = false): Promise<string> {
+    if (this.controller.signal.aborted) throw new Error("Sign-in cancelled.");
     if (!forceRefresh && this.accessToken && Date.now() < this.expiresAt - 60_000) return this.accessToken;
     if (!this.refreshToken) throw new DiagnosticError("token-refresh", "unavailable");
     if (!this.tokenPromise) {

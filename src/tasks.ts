@@ -1,4 +1,5 @@
 import { OAuthSession } from "./oauth";
+import { requestCurrent } from "./request";
 import { DiagnosticError, diagnostic } from "./diagnostics";
 import { formatTaskDueDate, isValidLocalDate } from "./task-dates";
 
@@ -10,10 +11,14 @@ export type Task = { id: string; listId: string; status: "completed" | "needsAct
 
 async function getPage<T>(session: OAuthSession, url: URL, stage: "list-load" | "task-load"): Promise<Page<T>> {
   try {
-    let response = await fetch(url, { headers: { Authorization: `Bearer ${await session.token()}` }, signal: session.signal });
-    if (response.status === 401) response = await fetch(url, { headers: { Authorization: `Bearer ${await session.token(true)}` }, signal: session.signal });
-    if (!response.ok) throw new DiagnosticError(stage, "http", response.status);
-    try { return await response.json() as Page<T>; } catch { throw new DiagnosticError(stage, "invalid-response"); }
+    const send = async (force = false) => {
+      const token = await session.token(force);
+      return requestCurrent({ url: url.toString(), headers: { Authorization: `Bearer ${token}` } }, () => !session.signal.aborted);
+    };
+    let response = await send();
+    if (response.status === 401) response = await send(true);
+    if (response.status < 200 || response.status >= 300) throw new DiagnosticError(stage, "http", response.status);
+    try { return response.json as Page<T>; } catch { throw new DiagnosticError(stage, "invalid-response"); }
   } catch (error) {
     const failure = diagnostic(error, stage, "network");
     if (failure.stage === "token-refresh") throw new DiagnosticError(failure.stage, failure.category, failure.status, stage);
@@ -23,6 +28,7 @@ async function getPage<T>(session: OAuthSession, url: URL, stage: "list-load" | 
 
 async function fetchPages<T>(session: OAuthSession, url: URL, stage: "list-load" | "task-load"): Promise<T[]> {
   const items: T[] = [];
+  let nextPageToken: string | undefined;
   do {
     const page = await getPage<T>(session, url, stage);
     try {
@@ -30,10 +36,10 @@ async function fetchPages<T>(session: OAuthSession, url: URL, stage: "list-load"
         if (!Array.isArray(page.items)) throw new DiagnosticError(stage, "invalid-response");
         items.push(...page.items);
       }
-      if (page.nextPageToken) url.searchParams.set("pageToken", page.nextPageToken);
-      else break;
+      nextPageToken = page.nextPageToken;
+      if (nextPageToken) url.searchParams.set("pageToken", nextPageToken);
     } catch { throw new DiagnosticError(stage, "invalid-response"); }
-  } while (true);
+  } while (nextPageToken);
   return items;
 }
 
@@ -88,12 +94,12 @@ export async function createTask(session: OAuthSession, listId: string, title: s
   const send = async (force = false) => {
     const token = await session.token(force);
     if (!isCurrent() || !session.canWrite || session.signal.aborted) throw new Error("Reconnect and grant full Tasks permission to create tasks.");
-    return fetch(url, { method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, body: JSON.stringify(payload), signal: session.signal });
+    return requestCurrent({ url, method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, body: JSON.stringify(payload) }, () => isCurrent() && session.canWrite && !session.signal.aborted);
   };
   try {
     let response = await send();
     if (response.status === 401) response = await send(true);
-    if (!response.ok) throw new DiagnosticError("task-create", "http", response.status);
+    if (response.status < 200 || response.status >= 300) throw new DiagnosticError("task-create", "http", response.status);
   } catch (error) {
     const failure = diagnostic(error, "task-create", "network");
     if (failure.stage === "token-refresh") throw new DiagnosticError(failure.stage, failure.category, failure.status, "task-create");
@@ -107,12 +113,12 @@ export async function updateTaskStatus(session: OAuthSession, task: Task, status
   const send = async (force = false) => {
     const token = await session.token(force);
     if (!isCurrent() || !session.canWrite || session.signal.aborted) throw new Error("Reconnect and grant full Tasks permission to update tasks.");
-    return fetch(url, { method: "PATCH", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, body: JSON.stringify({ status }), signal: session.signal });
+    return requestCurrent({ url, method: "PATCH", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, body: JSON.stringify({ status }) }, () => isCurrent() && session.canWrite && !session.signal.aborted);
   };
   try {
     let response = await send();
     if (response.status === 401) response = await send(true);
-    if (!response.ok) throw new DiagnosticError("task-update", "http", response.status);
+    if (response.status < 200 || response.status >= 300) throw new DiagnosticError("task-update", "http", response.status);
   } catch (error) {
     const failure = diagnostic(error, "task-update", "network");
     if (failure.stage === "token-refresh") throw new DiagnosticError(failure.stage, failure.category, failure.status, "task-update");
